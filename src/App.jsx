@@ -174,11 +174,14 @@ export default function App() {
   const [receiptPreview, setReceiptPreview] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Camera State
+  // Camera & Auto-Scan State
   const [showCamera, setShowCamera] = useState(false);
+  const [scanProgress, setScanProgress] = useState(0);
+  const [autoScan, setAutoScan] = useState(true);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
+  const scanTimerRef = useRef(null);
 
   // Toast State
   const [toast, setToast] = useState(null);
@@ -328,33 +331,23 @@ export default function App() {
   };
 
   // Camera Functions
-  const startCamera = async () => {
-    sfx("click");
-    try {
-      setShowCamera(true);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-      });
-      streamRef.current = stream;
-      if (videoRef.current) videoRef.current.srcObject = stream;
-    } catch {
-      setShowCamera(false);
-      showAlert("Camera unavailable. Use Upload Receipt instead.", "error");
-    }
-  };
-
   const stopCamera = () => {
+    if (scanTimerRef.current) {
+      clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
+    setScanProgress(0);
     setShowCamera(false);
   };
 
   const capturePhoto = () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas) return;
+    if (!video || !canvas || !video.videoWidth) return;
 
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
@@ -370,11 +363,42 @@ export default function App() {
         setReceiptPreview(URL.createObjectURL(file));
         stopCamera();
         sfx("capture");
-        showAlert("Receipt captured!");
+        showAlert("Receipt scanned & captured!");
       },
       "image/jpeg",
       0.92
     );
+  };
+
+  const startCamera = async () => {
+    sfx("click");
+    try {
+      setShowCamera(true);
+      setScanProgress(0);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+
+      if (autoScan) {
+        let progress = 0;
+        scanTimerRef.current = setInterval(() => {
+          progress += 4;
+          setScanProgress(progress);
+          if (progress >= 100) {
+            clearInterval(scanTimerRef.current);
+            scanTimerRef.current = null;
+            capturePhoto();
+          }
+        }, 120); // ~3 seconds to align receipt before auto-capture
+      }
+    } catch {
+      stopCamera();
+      showAlert("Camera unavailable. Use Upload Receipt instead.", "error");
+    }
   };
 
   const handleFileChange = (e) => {
@@ -382,7 +406,7 @@ export default function App() {
     if (!file) return;
     setReceiptFile(file);
     setReceiptPreview(URL.createObjectURL(file));
-    showAlert("Receipt attached!");
+    showAlert("Receipt attached from gallery!");
   };
 
   // Register Warranty
@@ -491,7 +515,6 @@ export default function App() {
 
   // Dashboard List Filter
   const dashboardItems = warranties.filter((w) => {
-    // On Seller Verification Queue, show pending items if filter is "all" or match chosen filter
     if (statusFilter !== "all" && w.status !== statusFilter) return false;
     const q = searchQuery.toLowerCase();
     if (!q) return true;
@@ -505,7 +528,7 @@ export default function App() {
     );
   });
 
-  // Dedicated Seller / Full History Filter (ALL warranties permanently accessible)
+  // Dedicated Seller / Full History Filter
   const historyItems = warranties.filter((w) => {
     if (historyFilter !== "all" && w.status !== historyFilter) return false;
     const q = historySearch.toLowerCase();
@@ -847,34 +870,63 @@ export default function App() {
                   >
                     📷 Open Live Camera
                   </button>
-                  <label className="wv-btn-secondary" style={{ cursor: "pointer" }}>
+
+                  <label
+                    htmlFor="receipt-gallery-input"
+                    className="wv-btn-secondary"
+                    style={{ cursor: "pointer" }}
+                  >
                     🖼️ Upload Receipt
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      onChange={handleFileChange}
-                      style={{ display: "none" }}
-                    />
                   </label>
+                  <input
+                    id="receipt-gallery-input"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleFileChange}
+                    style={{ display: "none" }}
+                  />
                 </div>
 
                 {showCamera && (
                   <div className="wv-camera-box">
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      className="wv-video-preview"
-                    />
+                    <div className="wv-scanner-viewport">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="wv-video-preview"
+                      />
+                      <div className="wv-scanner-frame">
+                        <span className="wv-corner tl" />
+                        <span className="wv-corner tr" />
+                        <span className="wv-corner bl" />
+                        <span className="wv-corner br" />
+                        <div className="wv-scan-laser" />
+                      </div>
+                      <div className="wv-scan-status">
+                        {autoScan
+                          ? `Scanning receipt... ${scanProgress}%`
+                          : "Align receipt inside frame"}
+                      </div>
+                    </div>
+
                     <canvas ref={canvasRef} style={{ display: "none" }} />
+
                     <div className="wv-btn-group" style={{ marginTop: 10 }}>
                       <button
                         type="button"
                         onClick={capturePhoto}
                         className="wv-btn-primary"
                       >
-                        Capture Receipt
+                        Capture Now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAutoScan((prev) => !prev)}
+                        className="wv-btn-secondary"
+                      >
+                        Auto-Scan: {autoScan ? "ON" : "OFF"}
                       </button>
                       <button
                         type="button"
@@ -1000,7 +1052,7 @@ export default function App() {
           </div>
         )}
 
-        {/* DEDICATED HISTORY ARCHIVE (Seller & Customer permanent record) */}
+        {/* DEDICATED HISTORY ARCHIVE */}
         {activeTab === "history" && (
           <div className="wv-card wv-fade-up">
             <div className="wv-history-header">

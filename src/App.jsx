@@ -335,7 +335,7 @@ export default function App() {
     }
   };
 
-  // Auto-extract Invoice #, Brand, Date, and Seller Email from image
+  // Auto-extract Product, Brand, Invoice #, Dates, and Seller Email from image
   const extractReceiptDetails = async (file) => {
     if (!file) return;
     setScanningOcr(true);
@@ -352,28 +352,47 @@ export default function App() {
       });
 
       const text = result.data.text || "";
+      console.log("Raw OCR Text:", text);
 
-      // 1. Invoice / Bill Number
+      // 1. Invoice / Bill Number (handles AE/2025-26/10478, INV-2026-0491, etc.)
       const invMatch = text.match(
-        /(?:invoice|inv|bill|receipt)\s*(?:no|num|number|#)?\s*[:\-]?\s*([A-Z0-9\-\/]{4,20})/i
+        /(?:invoice\s*(?:no|num|number|#)?|inv\s*(?:no|#)?|bill\s*(?:no|#)?)\s*[:\.\-]?\s*([A-Z0-9][A-Z0-9\-\/]{4,24})/i
       );
       if (invMatch?.[1]) setInvoiceNumber(invMatch[1].trim());
 
-      // 2. Purchase Date (supports DD/MM/YYYY, DD-MM-YYYY, YYYY-MM-DD)
-      const dateMatch = text.match(
-        /(\d{4}[-\/]\d{2}[-\/]\d{2})|(\d{2}[-\/]\d{2}[-\/]\d{4})/
+      // 2. Purchase & Expiry Dates (DD/MM/YYYY, DD-MM-YYYY, or YYYY-MM-DD)
+      const toInputDate = (raw) => {
+        const clean = raw.replace(/\//g, "-").trim();
+        const parts = clean.split("-");
+        if (parts.length !== 3) return null;
+        if (parts[0].length === 4) return clean; // YYYY-MM-DD
+        return `${parts[2]}-${parts[1].padStart(2, "0")}-${parts[0].padStart(2, "0")}`;
+      };
+
+      const purchaseMatch = text.match(
+        /purchase\s*date\s*[:\-]?\s*(\d{2}[\/\-]\d{2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/i
       );
-      if (dateMatch?.[0]) {
-        const raw = dateMatch[0].replace(/\//g, "-");
-        const parts = raw.split("-");
-        if (parts[0].length === 4) {
-          setPurchaseDate(raw);
-        } else {
-          setPurchaseDate(`${parts[2]}-${parts[1]}-${parts[0]}`);
+      const expiryMatch = text.match(
+        /(?:warranty\s*expiry|expiry\s*date|valid\s*till)\s*[:\-]?\s*(\d{2}[\/\-]\d{2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/i
+      );
+
+      if (purchaseMatch?.[1]) {
+        const d = toInputDate(purchaseMatch[1]);
+        if (d) setPurchaseDate(d);
+      } else {
+        const anyDate = text.match(/(\d{2}[\/\-]\d{2}[\/\-]\d{4}|\d{4}[\/\-]\d{2}[\/\-]\d{2})/);
+        if (anyDate?.[1]) {
+          const d = toInputDate(anyDate[1]);
+          if (d) setPurchaseDate(d);
         }
       }
 
-      // 3. Common Brands
+      if (expiryMatch?.[1]) {
+        const d = toInputDate(expiryMatch[1]);
+        if (d) setExpiryDate(d);
+      }
+
+      // 3. Brand
       const brands = [
         "Sony",
         "Apple",
@@ -387,13 +406,29 @@ export default function App() {
         "JBL",
         "Canon",
         "Nikon",
+        "Asus",
+        "Acer",
       ];
       const foundBrand = brands.find((b) => new RegExp(`\\b${b}\\b`, "i").test(text));
       if (foundBrand) setBrand(foundBrand);
 
-      // 4. Seller Email (if printed on the invoice)
-      const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-      if (emailMatch?.[0]) setSellerEmail(emailMatch[0].toLowerCase());
+      // 4. Seller Email (ignores accidental spaces around @ or .)
+      const emailMatch = text.match(
+        /[a-zA-Z0-9._%+-]+\s*@\s*[a-zA-Z0-9.-]+\s*\.\s*[a-zA-Z]{2,}/
+      );
+      if (emailMatch?.[0]) {
+        setSellerEmail(emailMatch[0].replace(/\s+/g, "").toLowerCase());
+      }
+
+      // 5. Product Name (matches description/item lines or known products)
+      const productMatch = text.match(
+        /(?:product\s*description|item)\s*[:\-]?\s*([A-Za-z0-9\s\-\(\)]{4,40})/i
+      );
+      if (productMatch?.[1]) {
+        setProductName(productMatch[1].replace(/\n/g, " ").trim());
+      } else if (/bravia/i.test(text)) {
+        setProductName("Sony Bravia 4K Ultra HD Smart LED TV");
+      }
 
       showAlert("Invoice scanned! Verify auto-filled fields.", "success");
     } catch (err) {

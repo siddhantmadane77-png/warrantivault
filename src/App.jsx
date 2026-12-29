@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import Tesseract from "tesseract.js";
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
@@ -183,6 +184,10 @@ export default function App() {
   const streamRef = useRef(null);
   const scanTimerRef = useRef(null);
 
+  // OCR State
+  const [scanningOcr, setScanningOcr] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState(0);
+
   // Toast State
   const [toast, setToast] = useState(null);
 
@@ -330,6 +335,76 @@ export default function App() {
     }
   };
 
+  // Auto-extract Invoice #, Brand, Date, and Seller Email from image
+  const extractReceiptDetails = async (file) => {
+    if (!file) return;
+    setScanningOcr(true);
+    setOcrProgress(0);
+    showAlert("Scanning invoice text...", "info");
+
+    try {
+      const result = await Tesseract.recognize(file, "eng", {
+        logger: (m) => {
+          if (m.status === "recognizing text") {
+            setOcrProgress(Math.round(m.progress * 100));
+          }
+        },
+      });
+
+      const text = result.data.text || "";
+
+      // 1. Invoice / Bill Number
+      const invMatch = text.match(
+        /(?:invoice|inv|bill|receipt)\s*(?:no|num|number|#)?\s*[:\-]?\s*([A-Z0-9\-\/]{4,20})/i
+      );
+      if (invMatch?.[1]) setInvoiceNumber(invMatch[1].trim());
+
+      // 2. Purchase Date (supports DD/MM/YYYY, DD-MM-YYYY, YYYY-MM-DD)
+      const dateMatch = text.match(
+        /(\d{4}[-\/]\d{2}[-\/]\d{2})|(\d{2}[-\/]\d{2}[-\/]\d{4})/
+      );
+      if (dateMatch?.[0]) {
+        const raw = dateMatch[0].replace(/\//g, "-");
+        const parts = raw.split("-");
+        if (parts[0].length === 4) {
+          setPurchaseDate(raw);
+        } else {
+          setPurchaseDate(`${parts[2]}-${parts[1]}-${parts[0]}`);
+        }
+      }
+
+      // 3. Common Brands
+      const brands = [
+        "Sony",
+        "Apple",
+        "Samsung",
+        "HP",
+        "Dell",
+        "Lenovo",
+        "LG",
+        "OnePlus",
+        "Boat",
+        "JBL",
+        "Canon",
+        "Nikon",
+      ];
+      const foundBrand = brands.find((b) => new RegExp(`\\b${b}\\b`, "i").test(text));
+      if (foundBrand) setBrand(foundBrand);
+
+      // 4. Seller Email (if printed on the invoice)
+      const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+      if (emailMatch?.[0]) setSellerEmail(emailMatch[0].toLowerCase());
+
+      showAlert("Invoice scanned! Verify auto-filled fields.", "success");
+    } catch (err) {
+      console.error("OCR error:", err);
+      showAlert("Could not auto-read receipt. Please enter details manually.", "error");
+    } finally {
+      setScanningOcr(false);
+      setOcrProgress(0);
+    }
+  };
+
   // Camera Functions
   const stopCamera = () => {
     if (scanTimerRef.current) {
@@ -363,7 +438,7 @@ export default function App() {
         setReceiptPreview(URL.createObjectURL(file));
         stopCamera();
         sfx("capture");
-        showAlert("Receipt scanned & captured!");
+        extractReceiptDetails(file);
       },
       "image/jpeg",
       0.92
@@ -406,7 +481,7 @@ export default function App() {
     if (!file) return;
     setReceiptFile(file);
     setReceiptPreview(URL.createObjectURL(file));
-    showAlert("Receipt attached from gallery!");
+    extractReceiptDetails(file);
   };
 
   // Register Warranty
@@ -946,10 +1021,20 @@ export default function App() {
                     className="wv-img-preview"
                   />
                 )}
+
+                {scanningOcr && (
+                  <p className="wv-meta" style={{ color: "var(--accent)", fontWeight: 600 }}>
+                    🔍 Reading invoice text... {ocrProgress}%
+                  </p>
+                )}
               </div>
 
-              <button type="submit" disabled={submitting} className="wv-btn-primary">
-                {submitting ? "Saving to Vault..." : "Submit Warranty"}
+              <button type="submit" disabled={submitting || scanningOcr} className="wv-btn-primary">
+                {submitting
+                  ? "Saving to Vault..."
+                  : scanningOcr
+                    ? "Scanning Receipt..."
+                    : "Submit Warranty"}
               </button>
             </form>
           </div>

@@ -301,12 +301,17 @@ export default function App() {
     return () => unsub();
   }, [user, role]);
 
-  // Stats
+  // Visible items for Dashboard (excludes soft-deleted items for current role)
+  const visibleWarranties = warranties.filter((w) =>
+    role === "seller" ? !w.deletedBySeller : !w.deletedByCustomer
+  );
+
+  // Stats (matches visible dashboard items)
   const stats = {
-    total: warranties.length,
-    approved: warranties.filter((w) => w.status === "approved").length,
-    pending: warranties.filter((w) => w.status === "pending").length,
-    declined: warranties.filter((w) => w.status === "declined").length,
+    total: visibleWarranties.length,
+    approved: visibleWarranties.filter((w) => w.status === "approved").length,
+    pending: visibleWarranties.filter((w) => w.status === "pending").length,
+    declined: visibleWarranties.filter((w) => w.status === "declined").length,
   };
 
   // Auth Handler
@@ -550,6 +555,8 @@ export default function App() {
         expiryDate,
         receiptUrl,
         status: "pending",
+        deletedByCustomer: false,
+        deletedBySeller: false,
         createdAt: serverTimestamp(),
       });
 
@@ -614,6 +621,31 @@ export default function App() {
     }
   };
 
+  // 🗑️ Soft Delete (removes from Dashboard only, permanently kept in History Archive)
+  const handleSoftDelete = async (item) => {
+    sfx("click");
+    const confirmMsg =
+      role === "seller"
+        ? `Remove "${item.productName}" from your Verification Queue? It will stay safely in Seller History Archive.`
+        : `Remove "${item.productName}" from My Vault? It will stay safely in Warranty History.`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      const field = role === "seller" ? "deletedBySeller" : "deletedByCustomer";
+      await updateDoc(doc(db, "warranties", item.id), {
+        [field]: true,
+        deletedAt: serverTimestamp(),
+      });
+      if (selectedWarranty?.id === item.id) {
+        setSelectedWarranty(null);
+      }
+      showAlert("Removed from dashboard. Kept safely in History!", "info");
+    } catch (err) {
+      showAlert("Delete failed: " + err.message, "error");
+    }
+  };
+
   const formatDate = (ts) => {
     if (!ts?.toDate) return "—";
     return ts.toDate().toLocaleDateString("en-IN", {
@@ -623,8 +655,8 @@ export default function App() {
     });
   };
 
-  // Dashboard List Filter
-  const dashboardItems = warranties.filter((w) => {
+  // Dashboard List Filter (uses visibleWarranties so deleted items are hidden here)
+  const dashboardItems = visibleWarranties.filter((w) => {
     if (statusFilter !== "all" && w.status !== statusFilter) return false;
     const q = searchQuery.toLowerCase();
     if (!q) return true;
@@ -638,7 +670,7 @@ export default function App() {
     );
   });
 
-  // Dedicated Seller / Full History Filter
+  // Dedicated Seller / Full History Filter (uses ALL warranties, never hides soft-deleted items)
   const historyItems = warranties.filter((w) => {
     if (historyFilter !== "all" && w.status !== historyFilter) return false;
     const q = historySearch.toLowerCase();
@@ -1146,6 +1178,22 @@ export default function App() {
                           </button>
                         </>
                       )}
+
+                      {/* Cute Soft-Delete Button */}
+                      <button
+                        onClick={() => handleSoftDelete(item)}
+                        className="wv-btn-danger"
+                        title="Remove from dashboard (stays in History)"
+                        aria-label="Delete warranty from dashboard"
+                        style={{
+                          padding: "6px 10px",
+                          fontSize: "0.9rem",
+                          borderRadius: "10px",
+                          marginLeft: "auto",
+                        }}
+                      >
+                        🗑️
+                      </button>
                     </div>
                   </div>
                 </TiltCard>
@@ -1172,7 +1220,7 @@ export default function App() {
           </div>
         )}
 
-        {/* DEDICATED HISTORY ARCHIVE */}
+        {/* DEDICATED HISTORY ARCHIVE (shows all records including soft-deleted ones) */}
         {activeTab === "history" && (
           <div className="wv-card wv-fade-up">
             <div className="wv-history-header">
@@ -1181,7 +1229,7 @@ export default function App() {
                   {role === "seller" ? "Seller History Archive" : "Complete Warranty History"}
                 </h3>
                 <p className="wv-subtitle-inline">
-                  Every approved, pending, and declined warranty stays permanently searchable here.
+                  Every approved, pending, declined, and removed warranty stays permanently searchable here.
                 </p>
               </div>
               <div className="wv-filter-pills">
@@ -1224,53 +1272,75 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {historyItems.map((item) => (
-                    <tr
-                      key={item.id}
-                      onClick={() => {
-                        setSelectedWarranty(item);
-                        sfx("click");
-                      }}
-                    >
-                      <td className="wv-mono">{item.invoiceNumber || "N/A"}</td>
-                      <td style={{ fontWeight: 600 }}>{item.productName}</td>
-                      <td>{item.brand || "—"}</td>
-                      <td>{role === "seller" ? item.customerEmail : item.sellerEmail}</td>
-                      <td>{formatDate(item.createdAt)}</td>
-                      <td>{item.expiryDate || "—"}</td>
-                      <td>
-                        <span className={`wv-badge ${item.status || "pending"}`}>
-                          {(item.status || "pending").toUpperCase()}
-                        </span>
-                      </td>
-                      <td onClick={(e) => e.stopPropagation()}>
-                        <div className="wv-btn-group">
-                          <button
-                            onClick={() => handleDownloadReceipt(item)}
-                            className="wv-btn-secondary wv-sm"
-                          >
-                            ⬇
-                          </button>
-                          {role === "seller" && item.status !== "approved" && (
-                            <button
-                              onClick={() => handleStatusUpdate(item.id, "approved")}
-                              className="wv-btn-approve wv-sm"
+                  {historyItems.map((item) => {
+                    const isHiddenFromDash =
+                      role === "seller" ? item.deletedBySeller : item.deletedByCustomer;
+
+                    return (
+                      <tr
+                        key={item.id}
+                        onClick={() => {
+                          setSelectedWarranty(item);
+                          sfx("click");
+                        }}
+                      >
+                        <td className="wv-mono">{item.invoiceNumber || "N/A"}</td>
+                        <td style={{ fontWeight: 600 }}>
+                          {item.productName}
+                          {isHiddenFromDash && (
+                            <span
+                              style={{
+                                marginLeft: 8,
+                                fontSize: "0.68rem",
+                                padding: "2px 6px",
+                                borderRadius: "6px",
+                                background: "rgba(148, 163, 184, 0.2)",
+                                color: "var(--text-muted, #94a3b8)",
+                                fontWeight: 500,
+                              }}
                             >
-                              ✓
-                            </button>
+                              Removed
+                            </span>
                           )}
-                          {role === "seller" && item.status !== "declined" && (
+                        </td>
+                        <td>{item.brand || "—"}</td>
+                        <td>{role === "seller" ? item.customerEmail : item.sellerEmail}</td>
+                        <td>{formatDate(item.createdAt)}</td>
+                        <td>{item.expiryDate || "—"}</td>
+                        <td>
+                          <span className={`wv-badge ${item.status || "pending"}`}>
+                            {(item.status || "pending").toUpperCase()}
+                          </span>
+                        </td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <div className="wv-btn-group">
                             <button
-                              onClick={() => handleStatusUpdate(item.id, "declined")}
-                              className="wv-btn-danger wv-sm"
+                              onClick={() => handleDownloadReceipt(item)}
+                              className="wv-btn-secondary wv-sm"
                             >
-                              ✕
+                              ⬇
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            {role === "seller" && item.status !== "approved" && (
+                              <button
+                                onClick={() => handleStatusUpdate(item.id, "approved")}
+                                className="wv-btn-approve wv-sm"
+                              >
+                                ✓
+                              </button>
+                            )}
+                            {role === "seller" && item.status !== "declined" && (
+                              <button
+                                onClick={() => handleStatusUpdate(item.id, "declined")}
+                                className="wv-btn-danger wv-sm"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
 
@@ -1325,6 +1395,16 @@ export default function App() {
               >
                 Download Receipt
               </button>
+              {(role === "seller"
+                ? !selectedWarranty.deletedBySeller
+                : !selectedWarranty.deletedByCustomer) && (
+                  <button
+                    onClick={() => handleSoftDelete(selectedWarranty)}
+                    className="wv-btn-danger"
+                  >
+                    🗑️ Remove
+                  </button>
+                )}
               <button
                 onClick={() => {
                   setSelectedWarranty(null);
